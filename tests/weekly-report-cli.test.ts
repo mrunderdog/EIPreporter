@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { insertSnapshot, openDatabase } from "../src/db.ts";
+import { buildWeeklyReport } from "../src/report.ts";
 import type { ProposalRecord } from "../src/types.ts";
 
 test("weekly report CLI prints Korean text and JSON", () => {
@@ -13,7 +14,8 @@ test("weekly report CLI prints Korean text and JSON", () => {
   const db = openDatabase(databasePath);
 
   try {
-    insertSnapshot(db, [makeRecord()]);
+    // Keep the CLI fixture inside both its default and custom trend windows.
+    insertSnapshot(db, [makeRecord(new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10))]);
   } finally {
     db.close();
   }
@@ -50,6 +52,24 @@ test("weekly report CLI prints Korean text and JSON", () => {
   }
 });
 
+test("weekly report respects the 180-day trend boundary independent of wall clock", () => {
+  const directory = mkdtempSync(join(tmpdir(), "eipreporter-window-"));
+  const db = openDatabase(join(directory, "report.sqlite"));
+  try {
+    insertSnapshot(db, [makeRecord("2030-01-01")]);
+    const cutoff = Date.parse("2030-01-01T00:00:00.000Z") + 180 * 86_400_000;
+    const inside = buildWeeklyReport(db, new Date(cutoff - 1));
+    const outside = buildWeeklyReport(db, new Date(cutoff + 1));
+    assert.ok(inside);
+    assert.ok(outside);
+    assert.equal(inside.kgldOpportunityRadar.candidates.length, 1);
+    assert.equal(outside.kgldOpportunityRadar.candidates.length, 0);
+  } finally {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 function runCli(databasePath: string, ...args: string[]) {
   return spawnSync(
     process.execPath,
@@ -81,7 +101,7 @@ function cliFailureMessage(result: ReturnType<typeof runCli>): string {
   }, null, 2);
 }
 
-function makeRecord(): ProposalRecord {
+function makeRecord(created: string): ProposalRecord {
   return {
     proposalId: "ERC-20",
     kind: "ERC",
@@ -90,7 +110,7 @@ function makeRecord(): ProposalRecord {
     status: "Final",
     proposalType: "Standards Track",
     category: "ERC",
-    created: "2026-06-01",
+    created,
     updated: null,
     discussionTo: null,
     sourceRepo: "ethereum/ercs",
