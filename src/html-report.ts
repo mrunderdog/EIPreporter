@@ -344,7 +344,7 @@ export function generateWeeklyQualityJson(report: WeeklyRadarReport, html = gene
     qualityCheck("discussion-fact-union-complete", discussionFactUnionComplete(embeddedApi), "fail", "discussion rawPostIds", "all public rawPostIds exist as DiscussionPost facts"),
     qualityCheck("discussion-window-boundary", discussionWindowBoundary(embeddedApi), "fail", "discussion windows", "raw posts are inside aggregate rolling windows"),
     specificationBodyCoverageQualityCheck(embeddedApi),
-    qualityCheck("title-only-claim-strength", titleOnlyClaimStrength(embeddedApi), "fail", "title-only summaries", "title-only summaries do not assert concrete specification fields"),
+    qualityCheck("title-only-claim-strength", titleOnlyClaimStrength(embeddedApi), "fail", JSON.stringify(titleOnlyClaimFailures(embeddedApi)), "title-only summaries do not assert concrete specification fields", titleOnlyClaimFailures(embeddedApi).map((card) => card.proposalId)),
     qualityCheck("logical-proposal-introduction-unique", logicalProposalIntroductionUnique(embeddedApi), "fail", "proposal_published logical events", "at most one public proposal_published event per proposal"),
     qualityCheck("event-source-observation-not-double-counted", logicalProposalIntroductionUnique(embeddedApi), "fail", "source observations", "metadata/git/fallback observations are not double-counted as proposal introductions"),
     qualityCheck("aa-track-post-intersection", aaTrackPostIntersection(embeddedApi), "fail", "AA track posts", "AA track raw posts belong to the track proposal set"),
@@ -1587,12 +1587,16 @@ function directionAbstractGrounded(embeddedApi: unknown, visibleHtml: string): b
   if (!view || !facts) return false;
   const presentation = buildDashboardV3Presentation(view, facts);
   const direction = presentation.directionAbstract;
-  const evidenceIds = new Set((facts.specificationEvidence ?? []).map((item) => item.proposalId));
+  const evidence = directionBodyEvidence(facts);
   const draftCount = presentation.lifecycle.find((stage) => stage.sourceStage === "Draft")?.count ?? 0;
   const segment = visibleHtml.match(/<section class="dash-section dash-panel dash-direction"[\s\S]*?<\/section>/)?.[0] ?? "";
-  return direction.representativeProposalIds.length >= 9
-    && direction.representativeProposalIds.every((id) => evidenceIds.has(id))
-    && segment.includes(direction.thesisKo)
+  return direction.representativeProposalIds.every((id) => evidence.has(id))
+    && direction.evidenceIds.every((id, index) => id === evidence.get(direction.representativeProposalIds[index])?.factId)
+    && direction.evidenceIds.length === direction.representativeProposalIds.length
+    && segment.includes(`data-evidence-ids="${escapeHtml(direction.evidenceIds.join(","))}"`)
+    && direction.groups.every((group) => segment.includes(escapeHtml(group.body))
+      && (group.representativeProposalIds.length > 0 || group.body.includes("방향 판단을 보류")))
+    && segment.includes(escapeHtml(direction.thesisKo))
     && segment.includes("확정된 Ethereum 로드맵이 아니라")
     && segment.includes(`분류·탐색 대상은 ${view.proposalExplorer.rows.length}건`)
     && (draftCount > 0 || segment.includes("명세 제안군"))
@@ -3599,13 +3603,16 @@ function specificationCoverageObserved(diagnostics: ReturnType<typeof specificat
   };
 }
 
-function titleOnlyClaimStrength(embeddedApi: unknown): boolean {
+function titleOnlyClaimFailures(embeddedApi: unknown) {
   const cards = dashboardFromApi(embeddedApi)?.developerAttention.activity ?? [];
-  return cards.every((card) => {
-    if (card.summaryEvidence?.sourceSection !== "title_only") return true;
-    return /원문/.test(card.proposalSummaryKo)
-      && !/갱신주기|정정 방식|가격 기준시각|제한 사유|승인 주체|field|필드|구현됨|채택됨/.test(card.proposalSummaryKo);
-  });
+  return cards.filter((card) => card.summaryEvidence?.sourceSection === "title_only"
+    && (!/원문/.test(card.proposalSummaryKo)
+      || /갱신주기|정정 방식|가격 기준시각|제한 사유|승인 주체|field|필드|구현됨|채택됨/.test(card.proposalSummaryKo)))
+    .map((card) => ({ proposalId: card.proposalId, summary: card.proposalSummaryKo }));
+}
+
+function titleOnlyClaimStrength(embeddedApi: unknown): boolean {
+  return titleOnlyClaimFailures(embeddedApi).length === 0;
 }
 
 function logicalProposalIntroductionUnique(embeddedApi: unknown): boolean {
@@ -3925,6 +3932,8 @@ export const __qualityTestHooks = {
   discussionPostCountForProposalIds,
   domainCrossViewConsistencyV4,
   buildDashboardV3Presentation,
+  buildDirectionAbstractV3,
+  proposalSummaryKo,
   renderDashboardV3,
   renderKgldBoard,
   signalRingForDomain,
@@ -5676,46 +5685,47 @@ function buildPublicDomainAudit(view: ReturnType<typeof buildDashboardV2View>, f
   });
 }
 
+function directionBodyEvidence(facts: DashboardV3Facts) {
+  return new Map((facts.specificationEvidence ?? [])
+    .filter((fact) => Boolean(fact.proposalId && fact.factId && fact.sourceUrl
+      && [fact.abstractText, fact.motivationText, fact.specificationIntroText].some((body) => typeof body === "string" && body.trim().length > 0)))
+    .map((fact) => [fact.proposalId!, fact]));
+}
+
 function buildDirectionAbstractV3(view: ReturnType<typeof buildDashboardV2View>, facts: DashboardV3Facts, scope = {
   classifiedProposalCount: view.proposalExplorer.rows.length,
   concentratedMonitoringCount: view.monitoringScope.monitoredProposalCount,
   implementationSourceCount: 0,
 }): DirectionAbstract {
+  const specById = directionBodyEvidence(facts);
   const groups = [
-    {
-      label: "실행·상태",
-      body: "Block Access List, 부분 상태 보유, Partitioned Binary Tree, 검증된 실행 코드 등의 제안은 상태 접근과 실행 검증 구조를 더 명시적으로 다루려는 흐름을 보여줍니다.",
-      representativeProposalIds: ["EIP-8159", "EIP-8297", "EIP-8337"],
-    },
-    {
-      label: "계정·권한",
-      body: "계정 계층에서는 위임, 배치 실행, 가스 대납, 다양한 서명 방식과 양자내성 전환을 지원하려는 Proposal이 이어지고 있습니다.",
-      representativeProposalIds: ["EIP-8130", "EIP-8141", "EIP-8164"],
-    },
-    {
-      label: "응용·컴플라이언스",
-      body: "응용 계층에서는 프라이버시 전송, 규제 자산 Claim, 컴플라이언스 이벤트 기록과 관련된 표준 제안도 확인됩니다.",
-      representativeProposalIds: ["EIP-8182", "ERC-8262", "ERC-8328"],
-    },
-  ].map((group) => ({
-    ...group,
-    representativeProposalIds: group.representativeProposalIds.filter((id) => (facts.specificationEvidence ?? []).some((fact) => fact.proposalId === id)),
-  }));
-  const representativeProposalIds = unique([
-    ...groups.flatMap((group) => group.representativeProposalIds),
-    "EIP-8347", "EIP-8200", "EIP-8202", "ERC-8286", "EIP-8184", "ERC-8320",
-  ]).filter((id) => (facts.specificationEvidence ?? []).some((fact) => fact.proposalId === id));
-  const specById = new Map((facts.specificationEvidence ?? []).map((fact) => [fact.proposalId, fact]));
+    { label: "실행·상태", representativeProposalIds: ["EIP-8159", "EIP-8297", "EIP-8337", "EIP-8347"] },
+    { label: "계정·권한", representativeProposalIds: ["EIP-8130", "EIP-8141", "EIP-8164", "ERC-8286"] },
+    { label: "응용·컴플라이언스", representativeProposalIds: ["EIP-8182", "ERC-8262", "ERC-8328", "ERC-8320"] },
+  ].map((group) => {
+    const ids = group.representativeProposalIds.filter((id) => specById.has(id));
+    const titles = ids.map((id) => specById.get(id)?.officialTitle || id);
+    return {
+      label: group.label,
+      representativeProposalIds: ids,
+      body: ids.length > 0
+        ? `이번 수집에서 본문 근거가 확보된 관련 명세는 ${titles.join(", ")}입니다. 이 제안들의 검토 범위를 보여주며, 구현·채택이나 추세 확대를 뜻하지 않습니다.`
+        : "이번 보고서에서는 이 영역의 대표 명세 본문 근거가 부족하여 방향 판단을 보류합니다.",
+    };
+  });
+  const representativeProposalIds = unique(groups.flatMap((group) => group.representativeProposalIds));
   return {
-    thesisKo: "이번 보고서에서 관찰한 EIP/ERC 제안군에서는 처리량 확대뿐 아니라, 상태 접근과 실행 검증 구조를 더 명시적으로 재설계하려는 흐름이 함께 나타납니다.",
+    thesisKo: representativeProposalIds.length
+      ? "이번 보고서에서 관찰한 EIP/ERC 제안군 중 본문 근거가 확보된 대표 제안을 영역별로 정리했습니다. 근거가 부족한 영역은 방향 판단을 보류합니다."
+      : "이번 보고서에서 관찰한 EIP/ERC 제안군의 대표 명세 본문 근거가 부족하여 방향 판단을 보류합니다.",
     evmDirectionKo: groups[0]?.body ?? "",
     accountDirectionKo: groups[1]?.body ?? "",
     applicationDirectionKo: groups[2]?.body ?? "",
-    maturityKo: `다만 분류·탐색 대상은 ${scope.classifiedProposalCount}건, 집중 모니터링 대상은 ${scope.concentratedMonitoringCount}건이며, 구현·활성화·채택 데이터는 수집되지 않았습니다. 따라서 이는 확정된 Ethereum 로드맵이 아니라 현재 명세 제안군에서 관찰되는 방향입니다.`,
+    maturityKo: `다만 분류·탐색 대상은 ${scope.classifiedProposalCount}건, 집중 모니터링 대상은 ${scope.concentratedMonitoringCount}건이며, 구현·활성화·채택 데이터는 수집되지 않았습니다. 따라서 이는 확정된 Ethereum 로드맵이 아니라 현재 명세 제안군에서 관찰되는 범위입니다.`,
     groups,
     representativeProposalIds,
-    sourceUrls: representativeProposalIds.map((id) => specById.get(id)?.sourceUrl ?? proposalUrl(id)).filter(Boolean),
-    evidenceIds: representativeProposalIds.map((id) => specById.get(id)?.factId ?? `spec:${id}`),
+    sourceUrls: representativeProposalIds.map((id) => specById.get(id)!.sourceUrl!),
+    evidenceIds: representativeProposalIds.map((id) => specById.get(id)!.factId!),
   };
 }
 
@@ -6873,10 +6883,8 @@ function proposalSummaryKo(proposal: NonNullable<ReturnType<typeof proposalById>
     const source = evidence.abstractText ?? evidence.motivationText ?? evidence.specificationIntroText ?? "";
     return summarizeSpecificationKo(proposalId, evidence.officialTitle ?? proposal?.title ?? proposalId, source);
   }
-  const officialTitle = evidence.officialTitle ?? proposal?.title;
-  const title = officialTitle ? `${proposalId || proposal?.proposalId} ${officialTitle}` : "";
-  if (title) return truncateSentence(`${title}. 공식 abstract를 충분히 수집하지 못했으므로 제안의 목적과 범위는 원문에서 확인해야 합니다.`, 180);
-  return "공식 요약을 충분히 수집하지 못했습니다. 제안의 목적과 범위는 원문에서 확인해야 합니다.";
+  // The title is already rendered separately. Do not copy it into a title-only summary.
+  return "공식 명세 본문을 충분히 수집하지 못했습니다. 제안의 목적과 범위는 원문에서 확인해야 합니다.";
 }
 
 function proposalSummarySourceSection(proposalId: string): string {
