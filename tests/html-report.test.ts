@@ -3085,3 +3085,30 @@ function setReportEvents(report: WeeklyRadarReport, events: ChangeEvent[]): void
 function eventKey(event: ChangeEvent): string {
   return `${event.proposalId}:${event.type}:${event.occurredAt ?? event.detectedAt}:${event.currentHash ?? ""}`;
 }
+
+
+test("direction abstract uses available body evidence without a fixed nine-proposal minimum", () => {
+  const ids = ["EIP-8130", "EIP-8141", "EIP-8164", "EIP-8337", "EIP-8347", "ERC-8286", "ERC-8320", "ERC-8328"];
+  const facts = { specificationEvidence: ids.map((id) => ({
+    proposalId: id, factId: `spec:${id}`, officialTitle: `${id} Official Title`,
+    abstractText: "Substantive specification", sourceUrl: `https://example.test/${id}`,
+  })).concat([{ proposalId: "EIP-8159", factId: "spec:EIP-8159", officialTitle: "Title only", abstractText: "", sourceUrl: "https://example.test/EIP-8159" }]) };
+  const scope = { classifiedProposalCount: 163, concentratedMonitoringCount: 37, implementationSourceCount: 0 };
+  const direction = __qualityTestHooks.buildDirectionAbstractV3({} as never, facts, scope);
+  assert.equal(direction.representativeProposalIds.length, 8);
+  assert.deepEqual(new Set(direction.representativeProposalIds), new Set(ids));
+  assert.ok(!direction.representativeProposalIds.includes("EIP-8159"));
+  assert.equal(direction.evidenceIds.length, 8);
+  const sparse = __qualityTestHooks.buildDirectionAbstractV3({} as never, { specificationEvidence: facts.specificationEvidence.slice(0, 1) }, scope);
+  assert.equal(sparse.representativeProposalIds.length, 1);
+  assert.ok(sparse.groups.filter((group) => !group.representativeProposalIds.length).every((group) => group.body.includes("방향 판단을 보류")));
+  const empty = __qualityTestHooks.buildDirectionAbstractV3({} as never, {}, scope);
+  assert.equal(empty.evidenceIds.length, 0);
+  assert.match(empty.thesisKo, /방향 판단을 보류/);
+});
+
+test("title-only attention summary preserves uncertainty even with a long or field-bearing title", () => {
+  const summary = __qualityTestHooks.proposalSummaryKo({ title: "field " + "Long title ".repeat(40) } as never, "EIP-999999");
+  assert.match(summary, /원문에서 확인/);
+  assert.doesNotMatch(summary, /field|Long title/);
+});
